@@ -37,6 +37,3 @@ repository folder with:
     PIP_SOURCE=source/ PIP_APP=./ python3 source/learning-garden/src/build.py
 
 That rewrites `index.html` and `sw.js` (with a new version number, so installed phones pick up the update).
-
-## Goodnight Stories
-A separate bedtime story app lives in `bedtime/`, with its own README. It is not part of Pip's Learning Garden.
