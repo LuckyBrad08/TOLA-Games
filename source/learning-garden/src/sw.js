@@ -17,7 +17,7 @@ self.addEventListener("activate", e => {
     .then(() => self.clients.claim()));
 });
 self.addEventListener("fetch", e => {
-  if (e.request.method !== "GET") return;
+  if (e.request.method !== "GET" || e.request.url.includes("/voice/")) return; // the page looks after the narrator's recordings itself
   if (e.request.mode === "navigate") {
     e.respondWith((async () => {
       const cache = await caches.open(CACHE);

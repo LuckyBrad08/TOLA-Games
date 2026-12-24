@@ -347,7 +347,7 @@ Pip.defineGame("trace", (root, host) => {
   /* ---------- Sound effects ---------- */
   let actx = null;
   function tone(f, t, d, type = "triangle", v = 0.15) {
-    v *= window.speechSynthesis && speechSynthesis.speaking ? 0.3 : 0.6;
+    v *= Pip.speaking() ? 0.3 : 0.6;
     const o = actx.createOscillator(), g = actx.createGain();
     o.type = type; o.frequency.value = f;
     g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d);

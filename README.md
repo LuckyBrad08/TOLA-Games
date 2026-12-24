@@ -18,6 +18,10 @@ and it works offline after the first visit. Progress, stickers and settings stay
   to practise, with a Next button between them.
 - **Arrow Farm, Plan the path**: she lines up arrows first, then presses Go (early coding).
 - **Honey Keys, Spell it**: Pip says a word and she types it with nothing to copy.
+- **Pip's voice** is a recorded narrator, the same one as in Goodnight Stories. Every sentence was recorded in one piece.
+  The recordings (about 18 MB) are saved on the phone the first time, so Pip talks without internet. Names and unusual family
+  words that you type in use your own recording or the phone's voice. The phone's voice can also be chosen for everything
+  (Grown-ups corner, Voice).
 - **Her name in your voice** (Grown-ups corner): record her name once and Pip plays it whenever it says her name.
 
 ## Grown-ups corner
@@ -26,7 +30,7 @@ which activities appear, and difficulty levels.
 
 ## Files
 `index.html` is the whole app. `sw.js` keeps it working offline, `manifest.webmanifest` makes it installable,
-and `fonts/` and `icons/` hold the fonts and the app icon. Hosted with GitHub Pages from the main branch.
+`fonts/` and `icons/` hold the fonts and the app icon, and `voice/` holds the narrator's recordings. Hosted with GitHub Pages from the main branch.
 
 ## Changing the games
 The app is built from `source/`: the seven games (`animal-meadow`, `arrow-farm`, `honey-keys`, `reading-nest`,
@@ -37,3 +41,11 @@ repository folder with:
     PIP_SOURCE=source/ PIP_APP=./ python3 source/learning-garden/src/build.py
 
 That rewrites `index.html` and `sw.js` (with a new version number, so installed phones pick up the update).
+
+If you change what Pip says, record the new sentences first: `python3 source/narrator/record.py` (what it needs is at the top of
+that file). `source/narrator/lines.mjs` works out the sentences from the games' own word lists and stories, and only new ones are
+recorded. A sentence without a recording is said by the phone's voice.
+
+## Credits
+Narration made with [Reverb-TTS](https://huggingface.co/software-mansion/Reverb-TTS) by Software Mansion (CC BY-NC 4.0, so the
+recordings are for non-commercial use only).
