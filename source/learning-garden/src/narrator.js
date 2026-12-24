@@ -43,9 +43,14 @@ const Narrator = (() => {
     if (!VOICE) return;
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {} // ask the phone not to clear it
     try {
-      saved = 0; await loadLines(); saved++; onchange && onchange();
-      for (const p of Object.keys(VOICE.packs)) { await file(p + ".bin"); saved++; onchange && onchange(); }
-      const store = await caches.open(STORE), now = ["app.json", ...Object.keys(VOICE.packs).map(p => p + ".bin")].map(n => new URL(url(n), location).href);
+      const names = ["app.json", ...Object.keys(VOICE.packs).map(p => p + ".bin")], store = await caches.open(STORE);
+      saved = 0; let missing = false;
+      for (const n of names) {
+        try { await file(n); if (await store.match(url(n))) saved++; else missing = true; } catch (e) { missing = true; }
+        onchange && onchange(missing);
+      }
+      if (missing) return; // tried again the next time Pip is opened
+      const now = names.map(n => new URL(url(n), location).href);
       for (const q of await store.keys()) if (!now.includes(q.url)) await store.delete(q);
     } catch (e) { onchange && onchange(true); }
   }

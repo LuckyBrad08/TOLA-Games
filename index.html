@@ -261,7 +261,8 @@ h1 {
     <label><input type="checkbox" id="optVoice"> Pip reads everything aloud</label>
     <label>Speaking speed <select id="optRate"><option value="0.75">Slower</option><option value="0.9">Normal</option><option value="1.05">Faster</option></select></label>
     <div class="row"><label for="optVoiceName" style="padding:0">Voice</label><select id="optVoiceName"></select><button type="button" class="sbtn" id="testVoice">Test</button></div>
-    <p>Voices with "Natural" in the name are the clearest. They need an internet connection; without one the app uses the best voice on the laptop.</p>
+    <p id="voiceSaved"></p>
+    <p>The narrator reads everything except names and family words that you type in. Those use your recording (above) or the phone's own voice.</p>
     <label><input type="checkbox" id="optSfx"> Sound effects</label>
 
     <h4>Games</h4>
@@ -2586,6 +2587,126 @@ h2 { font-family: var(--font-display); font-weight: 800; font-size: clamp(30px, 
 /* Pip core: the things every game shares (storage, voice, learning memory, play time, stickers, switching games) */
 (() => {
   "use strict";
+  /* ---------- The narrator ----------
+   Everything Pip says is made of whole sentences, and each sentence was recorded in one piece (source/narrator/),
+   so nothing is ever joined in the middle of speech. This turns a line into recordings. Whatever has no
+   recording (her own name, family words) is played from the grown-up's recording or said by the phone's voice. */
+const NUM = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four".split(" ");
+// The letter A is "ay" here, so that it is never read as the word "a". "7 ducks!" and "Seven ducks." share one recording; a question keeps its own
+const key = s => s.replace(/\d+/g, n => NUM[n] || n).replace(/\bA(?=[.!?,]|$)/, "ay").toLowerCase().replace(/[“”"]/g, "").replace(/’/g, "'").replace(/[.!…,:\s]+$/, "").trim();
+// after . ! ? and after the short lead-ins that come before another whole sentence
+const sentences = t => t.replace(/\s+/g, " ").trim().split(/(?<=[.!?]["”]?) (?=\S)|(?<=^Listen:|\bListen:|\bListen again:) |(?<=^First,|^Next,|^Last,) (?=[A-Z{])|(?<=[.!?] First,|[.!?] Next,|[.!?] Last,) (?=[A-Z{])/).filter(s => /[\p{L}\p{N}]/u.test(s));
+// Story lines with her name in the middle. (A line that starts with her name needs nothing here: her name, then the rest.)
+const NAMED = {
+  "{N}'s Garden.": ["{N}", "and the Garden."],
+  "{N}'s Picnic.": ["{N}", "and the Picnic."],
+  "The kitten was scared, until {N} helped.": ["The kitten was scared, until she helped."],
+  "The ants carried it home, and {N} finished her lunch.": ["The ants carried it home, and she finished her lunch."],
+  "What did {N} plant?": ["What did she plant?"],
+  "Why did {N} give the ants some bread?": ["Why did she give the ants some bread?"],
+  "What might {N} do after her picnic?": ["What might she do after her picnic?"]
+};
+
+/* VOICE is filled in by build.py: { packs: { meadow: "version" }, lines: "version" }. It is null where there are no recordings. */
+const VOICE = {"packs": {"shared": "f995cf10", "hub": "42366a40", "meadow": "f503db24", "arrow": "9ee34f5b", "honey": "5a2ebd7e", "reading": "76fd0fce", "trace": "3492a01f", "story": "f3a6ad30", "pairs": "0dff15fe"}, "lines": "e7f5d3c8"};
+const Narrator = (() => {
+  let ac = null, lines = null, current = null, saved = 0;
+  const packs = {}, STORE = "pip-voice"; // its own store: sw.js never clears it when Pip is updated
+  const total = VOICE ? Object.keys(VOICE.packs).length + 1 : 0;
+  // from the phone if it is there, otherwise from the internet (and then kept on the phone)
+  const url = name => `voice/${name}?v=${name === "app.json" ? VOICE.lines : VOICE.packs[name.slice(0, -4)]}`;
+  async function file(name) {
+    let store = null;
+    try { store = await caches.open(STORE); const hit = await store.match(url(name)); if (hit) return hit; } catch (e) {}
+    const r = await fetch(url(name));
+    if (!r.ok) throw new Error(name + " " + r.status);
+    if (store) try { await store.put(url(name), r.clone()); } catch (e) {} // no room: it still plays online
+    return r;
+  }
+  const once = {};
+  const load = (name, read) => once[name] || (once[name] = file(name).then(read).catch(e => { delete once[name]; throw e; }));
+  const loadLines = () => load("app.json", async r => { lines = await r.json(); });
+  const loadPack = p => load(p + ".bin", async r => { packs[p] = await r.arrayBuffer(); });
+  // Fetch everything once, one file after another, then clear out recordings an update has replaced
+  async function keepAll(onchange) {
+    if (!VOICE) return;
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {} // ask the phone not to clear it
+    try {
+      const names = ["app.json", ...Object.keys(VOICE.packs).map(p => p + ".bin")], store = await caches.open(STORE);
+      saved = 0; let missing = false;
+      for (const n of names) {
+        try { await file(n); if (await store.match(url(n))) saved++; else missing = true; } catch (e) { missing = true; }
+        onchange && onchange(missing);
+      }
+      if (missing) return; // tried again the next time Pip is opened
+      const now = names.map(n => new URL(url(n), location).href);
+      for (const q of await store.keys()) if (!now.includes(q.url)) await store.delete(q);
+    } catch (e) { onchange && onchange(true); }
+  }
+  const soon = (p, ms) => Promise.race([p.then(() => true, () => false), new Promise(r => setTimeout(() => r(false), ms))]);
+  const clip = s => (lines[key(s)] ? { k: key(s) } : null);
+  const all = parts => (parts.every(Boolean) ? parts.flat() : null);
+  /* One sentence -> what to play: { k } a recording, { name } her name, { word } something only the phone's voice can say */
+  function plan(s, names) {
+    const [first, last] = names.map(n => n.trim());
+    if (first) {
+      let t = s;
+      for (const [n, tag] of [[last, "{S}"], [first, "{N}"]]) if (n) t = t.replace(new RegExp(`(?<!\\p{L})${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\p{L})`, "giu"), tag);
+      if (t !== s) {
+        const parts = NAMED[t] || (t === "Hi {N}!" ? ["Hi!", "{N}"] : t.startsWith("{N} ") ? ["{N}", t.slice(4)] : /^\{[NS]\}\W*$/.test(t) ? [t.slice(0, 3)] : /^That says \{N\}\.$/.test(t) ? ["That says:", "{N}"] : null);
+        const got = parts && all(parts.map(p => (p.startsWith("{N}") ? { name: "first", word: first } : /^\{S\}\W*$/.test(p) ? { name: "last", word: last } : clip(p))));
+        if (got) return got;
+      }
+    }
+    if (clip(s)) return [clip(s)];
+    if (/^(ay|[A-Z])(, (ay|[A-Z]))+\W*$/.test(s)) { const got = all(s.match(/ay|[A-Z]/g).map(c => clip(c + "."))); if (got) return got; } // spelling her name
+    const m = s.match(/^(That says|Let's type) (.+)$/);
+    if (m && clip(m[1] + ":")) return [clip(m[1] + ":"), { word: m[2] }];
+    return [{ word: s }];
+  }
+  async function start() {
+    ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+    if (ac.state !== "running") await soon(ac.resume(), 1500);
+    return ac.state === "running";
+  }
+  /* Resolves true when the recording has finished or was stopped, false when it cannot be played */
+  async function play(k, speed, alive, onstart) {
+    const p = lines[k][0];
+    if (!packs[p] && !(await soon(loadPack(p), 6000))) return false;
+    const [, at, size] = lines[k], bytes = packs[p].slice(at, at + size);
+    if (!alive()) return true;
+    return new Promise(async res => {
+      const me = { stop() { me.stop = () => {}; clearTimeout(guard); try { quiet(); } catch (e) {} if (current === me) current = null; res(true); } };
+      let guard, quiet = () => {};
+      try {
+        if (Math.abs(speed - 1) < .02) {
+          const [ok, sound] = [await start(), await ac.decodeAudioData(bytes)];
+          if (!ok) return res(false);
+          if (!alive()) return res(true);
+          const n = ac.createBufferSource(); n.buffer = sound; n.connect(ac.destination);
+          n.onended = () => me.stop(); quiet = () => { n.onended = null; n.stop(); };
+          guard = setTimeout(() => me.stop(), sound.duration * 1000 + 1500); n.start();
+        } else { // slower or faster, without changing how high the voice is
+          const url = URL.createObjectURL(new Blob([bytes], { type: "audio/ogg" })), a = new Audio(url);
+          a.preservesPitch = true; a.playbackRate = speed;
+          a.onended = () => me.stop(); quiet = () => { a.onended = null; a.pause(); URL.revokeObjectURL(url); };
+          guard = setTimeout(() => me.stop(), 30000); await a.play();
+          if (!alive()) return me.stop();
+        }
+        current = me; onstart && onstart();
+      } catch (e) { clearTimeout(guard); res(false); }
+    });
+  }
+  return {
+    has: !!VOICE, plan, play, keepAll,
+    ready: async () => !!VOICE && (!!lines || await soon(loadLines(), 6000)),
+    warm: p => { if (VOICE && VOICE.packs[p]) loadPack(p).catch(() => {}); },
+    stop() { if (current) current.stop(); },
+    speaking: () => !!current,
+    status: () => ({ saved, total })
+  };
+})();
+
   const mkStore = prefix => ({
     get(k, d) { try { const v = localStorage.getItem(prefix + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem(prefix + k, JSON.stringify(v)); } catch (e) {} }
@@ -2612,7 +2733,7 @@ h2 { font-family: var(--font-display); font-weight: 800; font-size: clamp(30px, 
     shared.set("settings", s); shared.set("stickers", stick); shared.set("time", time); shared.set("migrated", true);
   }
 
-  const settings = Object.assign({ voice: true, sfx: true, rate: 0.9, voiceName: "", first: "", last: "", words: [] }, shared.get("settings", {}));
+  const settings = Object.assign({ voice: true, sfx: true, rate: 0.9, narrator: true, voiceName: "", first: "", last: "", words: [] }, shared.get("settings", {}));
   const saveSettings = () => shared.set("settings", settings);
   const stickers = shared.get("stickers", {});
   const saveStickers = () => shared.set("stickers", stickers);
@@ -2668,8 +2789,23 @@ h2 { font-family: var(--font-display); font-weight: 800; font-size: clamp(30px, 
   }
 
   let speechToken = 0;
-  function stopSpeech() { speechToken++; if (synth) synth.cancel(); if (clip) { clip.pause(); clip = null; } }
-  function speakOne(text, onstart) {
+  function stopSpeech() { speechToken++; Narrator.stop(); if (synth) synth.cancel(); if (clip) { clip.pause(); clip = null; } }
+  // The narrator says each sentence from its recording. The phone's voice fills in only what was never recorded.
+  async function narrate(text, onstart) {
+    const tok = speechToken, alive = () => tok === speechToken;
+    if (!(await Narrator.ready())) return alive() ? speakAloud(text, onstart) : undefined;
+    let begin = onstart; const started = () => { if (begin) { const f = begin; begin = null; f(); } };
+    for (const s of sentences(text)) for (const p of Narrator.plan(s, [settings.first || "", settings.last || ""])) {
+      if (!alive()) return;
+      if (p.k) { if (await Narrator.play(p.k, settings.rate / 0.9, alive, started) || !alive()) continue; await speakText(p.k, started); }
+      else if (p.name && nameAudio[p.name]) { started(); await playClip(nameAudio[p.name]); }
+      else await speakText(p.word, started);
+    }
+    if (alive()) started();
+  }
+  function speakOne(text, onstart) { return settings.voice && settings.narrator && Narrator.has ? narrate(text, onstart) : speakAloud(text, onstart); }
+  const speaking = () => Narrator.speaking() || !!(synth && synth.speaking);
+  function speakAloud(text, onstart) {
     const parts = settings.voice ? nameParts(text) : null;
     return parts ? speakParts(parts, onstart) : speakText(text, onstart);
   }
@@ -2758,7 +2894,7 @@ h2 { font-family: var(--font-display); font-weight: 800; font-size: clamp(30px, 
   }
   function registerGame(id, api) { Object.assign(games[id], api); }
   function openGame(id) {
-    stopSpeech();
+    stopSpeech(); Narrator.warm(id);
     active = id;
     document.getElementById("hub").hidden = true;
     GAME_IDS.forEach(g => { games[g].host.hidden = g !== id; });
@@ -2791,7 +2927,7 @@ h2 { font-family: var(--font-display); font-weight: 800; font-size: clamp(30px, 
 
   window.Pip = {
     GAME_IDS, storeFor, settings, saveSettings, stickers, saveStickers,
-    say, sayQueue, stopSpeech, englishVoices, chooseVoice,
+    say, sayQueue, stopSpeech, speaking, narrator: Narrator, englishVoices, chooseVoice,
     memoryFor, playTime, games, defineGame, registerGame, openGame, showHub,
     activeGame: () => active,
     registerProgress(id, groups) { games[id].progress = groups; },
@@ -2830,13 +2966,12 @@ Pip.defineGame("meadow", (root, host) => {
   const memory = Pip.memoryFor("meadow");
 
   /* ---------- Voice (shared: Pip's one voice for every game) ---------- */
-  const synth = window.speechSynthesis || null; // only used to keep effects quieter while Pip talks
   const { say, sayQueue, stopSpeech } = Pip;
 
   /* ---------- Sound effects ---------- */
   let actx = null;
   function tone(f, t, d, type = "triangle", v = 0.15) {
-    v *= synth && synth.speaking ? 0.3 : 0.6; // keep effects quieter than Pip
+    v *= Pip.speaking() ? 0.3 : 0.6; // keep effects quieter than Pip
     const o = actx.createOscillator(), g = actx.createGain();
     o.type = type; o.frequency.value = f;
     g.gain.setValueAtTime(0.0001, t);
@@ -3147,7 +3282,7 @@ Pip.defineGame("meadow", (root, host) => {
         prompt: `Find the ${t.c} ${t.s}!`,
         intro: () => say(`${fn} wants the ${t.c} ${t.s}. Can you find it?`),
         options: shuffle(list).map(o => ({ correct: o === t, label: `${o.c} ${o.s}`, html: shapeSVG(o.s, o.c) })),
-        wrong: opt => say(`That's a ${opt.label}. Find the ${t.c} ${t.s}!`),
+        wrong: opt => say(`That's ${article(opt.label)}. Find the ${t.c} ${t.s}!`),
         hint: () => say(`Look for something ${t.c}, shaped like a ${t.s}.`),
         celebrate: async () => {
           $("#stage .want").innerHTML = shapeSVG(t.s, t.c);
@@ -3414,14 +3549,13 @@ Pip.defineGame("arrow", (root, host) => {
   const memory = Pip.memoryFor("arrow");
 
   /* ---------- Voice (shared: Pip's one voice for every game) ---------- */
-  const synth = window.speechSynthesis || null; // only used to keep effects quieter while Pip talks
   const { say, sayQueue, stopSpeech } = Pip;
   const letterSay = L => (L === "A" ? "ay" : L);
 
   /* ---------- Sound effects ---------- */
   let actx = null;
   function tone(f, t, d, type = "triangle", v = 0.14) {
-    v *= synth && synth.speaking ? 0.3 : 0.6; // keep effects quieter than Pip
+    v *= Pip.speaking() ? 0.3 : 0.6; // keep effects quieter than Pip
     const o = actx.createOscillator(), g = actx.createGain();
     o.type = type; o.frequency.value = f;
     g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
@@ -4057,7 +4191,6 @@ Pip.defineGame("honey", (root, host) => {
   const memory = Pip.memoryFor("honey");
 
   /* ---------- Voice (shared: Pip's one voice for every game) ---------- */
-  const synth = window.speechSynthesis || null; // only used to keep effects quieter while Pip talks
   const { say, sayQueue, stopSpeech } = Pip;
   // Some voices read a lone "A" as "uh"
   const L = c => (c.toLowerCase() === "a" ? "ay" : c.toUpperCase());
@@ -4066,7 +4199,7 @@ Pip.defineGame("honey", (root, host) => {
   /* ---------- Sound effects ---------- */
   let actx = null;
   function tone(f, t, d, type = "triangle", v = 0.14) {
-    v *= synth && synth.speaking ? 0.3 : 0.6; // keep effects quieter than Pip
+    v *= Pip.speaking() ? 0.3 : 0.6; // keep effects quieter than Pip
     const o = actx.createOscillator(), g = actx.createGain();
     o.type = type; o.frequency.value = f;
     g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
@@ -4475,7 +4608,6 @@ Pip.defineGame("reading", (root, host) => {
   const memory = Pip.memoryFor("reading");
 
   /* ---------- Voice (shared: Pip's one voice for every game) ---------- */
-  const synth = window.speechSynthesis || null; // only used to keep effects quieter while Pip talks
   const { say, sayQueue, stopSpeech } = Pip;
   // Some voices read a lone "A" as "uh"
   const L = c => (c.toLowerCase() === "a" ? "ay" : c.toUpperCase());
@@ -4486,7 +4618,7 @@ Pip.defineGame("reading", (root, host) => {
   /* ---------- Sound effects ---------- */
   let actx = null;
   function tone(f, t, d, type = "triangle", v = 0.15) {
-    v *= synth && synth.speaking ? 0.3 : 0.6; // keep effects quieter than Pip
+    v *= Pip.speaking() ? 0.3 : 0.6; // keep effects quieter than Pip
     const o = actx.createOscillator(), g = actx.createGain();
     o.type = type; o.frequency.value = f;
     g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
@@ -5014,7 +5146,7 @@ Pip.defineGame("trace", (root, host) => {
   /* ---------- Sound effects ---------- */
   let actx = null;
   function tone(f, t, d, type = "triangle", v = 0.15) {
-    v *= window.speechSynthesis && speechSynthesis.speaking ? 0.3 : 0.6;
+    v *= Pip.speaking() ? 0.3 : 0.6;
     const o = actx.createOscillator(), g = actx.createGain();
     o.type = type; o.frequency.value = f;
     g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
@@ -5445,7 +5577,7 @@ Pip.defineGame("story", (root, host) => {
   /* ---------- Sound effects ---------- */
   let actx = null;
   function tone(f, t, d, type = "triangle", v = 0.15) {
-    v *= window.speechSynthesis && speechSynthesis.speaking ? 0.3 : 0.6;
+    v *= Pip.speaking() ? 0.3 : 0.6;
     const o = actx.createOscillator(), g = actx.createGain();
     o.type = type; o.frequency.value = f;
     g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
@@ -5604,7 +5736,7 @@ Pip.defineGame("story", (root, host) => {
       if (q.wrongs >= 2) {
         root.querySelector('.choice[data-right="1"]').classList.add("hint");
         say(`Listen: ${scene}`);
-      } else say(`Hmm, not ${o.cap}. Listen again: ${scene}`);
+      } else say(`Hmm, not ${/^[A-Z]\S* /.test(o.cap) ? "that one" : o.cap}. Listen again: ${scene}`);
     }
   }
 
@@ -5761,7 +5893,7 @@ Pip.defineGame("pairs", (root, host) => {
       return memory.pick(ANIMALS.map(a => "pic:" + a[1]), n).map(id => {
         const [e, name] = ANIMALS.find(a => a[1] === id.slice(4));
         const card = { html: `<span class="f-pic">${e}</span>`, say: cap(name) };
-        return { id, a: card, b: { ...card }, match: `Two ${name === "bunny" ? "bunnies" : name + "s"}!` };
+        return { id, a: card, b: { ...card }, match: `Two ${name === "bunny" ? "bunnies" : name === "fox" ? "foxes" : name + "s"}!` };
       });
     }
     if (act === "letters") {
@@ -5775,7 +5907,7 @@ Pip.defineGame("pairs", (root, host) => {
       return memory.pick(Array.from({ length: max }, (_, i) => "num:" + (i + 1)), n).map(id => {
         const k = +id.slice(4);
         const dots = `<span class="f-dots" style="--dc:${k > 4 ? (k > 6 ? 5 : 3) : 2}">${"<i></i>".repeat(k)}</span>`;
-        return { id, a: { html: `<span class="f-num">${k}</span>`, say: NUM_WORDS[k] }, b: { html: dots, say: null }, match: `${cap(NUM_WORDS[k])}! ${cap(NUM_WORDS[k])} dots!` };
+        return { id, a: { html: `<span class="f-num">${k}</span>`, say: NUM_WORDS[k] }, b: { html: dots, say: null }, match: `${cap(NUM_WORDS[k])}! ${cap(NUM_WORDS[k])} ${k === 1 ? "dot" : "dots"}!` };
       });
     }
     const letters = [...new Set(CASE_SETS[lv])];
@@ -5788,7 +5920,7 @@ Pip.defineGame("pairs", (root, host) => {
   /* ---------- Sound effects ---------- */
   let actx = null;
   function tone(f, t, d, type = "triangle", v = 0.15) {
-    v *= window.speechSynthesis && speechSynthesis.speaking ? 0.3 : 0.6;
+    v *= Pip.speaking() ? 0.3 : 0.6;
     const o = actx.createOscillator(), g = actx.createGain();
     o.type = type; o.frequency.value = f;
     g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
@@ -6139,14 +6271,20 @@ Pip.defineGame("pairs", (root, host) => {
 
   function fillVoices() {
     const sel = $("#optVoiceName");
-    sel.innerHTML = `<option value="">Best available (automatic)</option>` + Pip.englishVoices().map(v => `<option value="${esc(v.name)}">${esc(v.name)}</option>`).join("");
-    sel.value = settings.voiceName || "";
+    sel.innerHTML = (Pip.narrator.has ? `<option value="@narrator">Narrator (recorded)</option>` : "") + `<option value="">Phone voice: best available</option>` + Pip.englishVoices().map(v => `<option value="${esc(v.name)}">${esc(v.name)}</option>`).join("");
+    sel.value = Pip.narrator.has && settings.narrator ? "@narrator" : settings.voiceName || "";
   }
   $("#optVoice").addEventListener("change", e => { settings.voice = e.target.checked; saveSettings(); });
   $("#optSfx").addEventListener("change", e => { settings.sfx = e.target.checked; saveSettings(); });
   $("#optRate").addEventListener("change", e => { settings.rate = parseFloat(e.target.value); saveSettings(); say("This is how fast I talk."); });
-  $("#optVoiceName").addEventListener("change", e => { settings.voiceName = e.target.value; saveSettings(); Pip.chooseVoice(); say("Hi! I'm Pip. Can you hear me?"); });
+  $("#optVoiceName").addEventListener("change", e => { settings.narrator = e.target.value === "@narrator"; if (!settings.narrator) settings.voiceName = e.target.value; saveSettings(); Pip.chooseVoice(); say("Hi! I'm Pip. Can you hear me?"); });
   $("#testVoice").addEventListener("click", () => say("Hi! I'm Pip. Can you hear me?"));
+  // Keep the narrator's recordings on the phone, so that Pip talks without the internet
+  if (Pip.narrator.has) {
+    const say = stuck => { const { saved, total } = Pip.narrator.status(); $("#voiceSaved").textContent = saved >= total ? "The narrator is saved on this device and works without internet." : `Saving the narrator on this device: ${saved} of ${total} files.` + (stuck ? " Open Pip again with internet to finish." : ""); };
+    Pip.narrator.warm("shared"); Pip.narrator.warm("hub"); say();
+    setTimeout(() => Pip.narrator.keepAll(say), 2500);
+  }
 
   function resetStickerRow() {
     $("#stickerReset").innerHTML = `<button class="sbtn danger" id="clearStickers">Clear sticker book</button>`;

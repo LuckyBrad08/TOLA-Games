@@ -3,7 +3,7 @@
      use the saved copy when offline.
    - Everything else (fonts, icons): the saved copy, since those rarely change.
    The cache name changes with every update, so old copies are cleared out. */
-const CACHE = "pip-garden-bb1e5e011b";
+const CACHE = "pip-garden-27692e1f65";
 const FILES = ["./", "index.html", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "fonts/fonts.css", "fonts/Andika-400-latin-ext.woff2", "fonts/Andika-400-latin.woff2", "fonts/Andika-700-latin-ext.woff2", "fonts/Andika-700-latin.woff2", "fonts/Baloo2-600-latin-ext.woff2", "fonts/Baloo2-600-latin.woff2", "fonts/Baloo2-800-latin-ext.woff2", "fonts/Baloo2-800-latin.woff2"];
 
 self.addEventListener("install", e => {
@@ -17,7 +17,7 @@ self.addEventListener("activate", e => {
     .then(() => self.clients.claim()));
 });
 self.addEventListener("fetch", e => {
-  if (e.request.method !== "GET") return;
+  if (e.request.method !== "GET" || e.request.url.includes("/voice/")) return; // the page looks after the narrator's recordings itself
   if (e.request.mode === "navigate") {
     e.respondWith((async () => {
       const cache = await caches.open(CACHE);

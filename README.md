@@ -19,7 +19,7 @@ and it works offline after the first visit. Progress, stickers and settings stay
 - **Arrow Farm, Plan the path**: she lines up arrows first, then presses Go (early coding).
 - **Honey Keys, Spell it**: Pip says a word and she types it with nothing to copy.
 - **Pip's voice** is a recorded narrator, the same one as in Goodnight Stories. Every sentence was recorded in one piece.
-  The recordings (about MEGA MB) are saved on the phone the first time, so Pip talks without internet. Names and unusual family
+  The recordings (about 18 MB) are saved on the phone the first time, so Pip talks without internet. Names and unusual family
   words that you type in use your own recording or the phone's voice. The phone's voice can also be chosen for everything
   (Grown-ups corner, Voice).
 - **Her name in your voice** (Grown-ups corner): record her name once and Pip plays it whenever it says her name.
