@@ -1,26 +1,23 @@
-"""Records the narrator for the bedtime stories, using the Kokoro-82M voice model on this computer.
+"""Records the narrator for the bedtime stories, using the Reverb-TTS voice model on this computer.
 
-    pip install onnx onnxruntime numpy phonemizer-fork espeakng-loader
-    python narrate.py --model kokoro.onnx --voices voices/ --vocab config.json [--voice bf_emma] [--speed 0.86]
+    pip install reverb-tts faster-whisper soundfile          (ffmpeg must be installed too)
+    python narrate.py
 
---model   Kokoro-82M v1.0 ONNX, full precision. --voices  the folder of voice .bin files.
---vocab   Kokoro's config.json (holds the phoneme table). ffmpeg must be installed.
-Only lines whose words, voice or speed changed are recorded again. Writes audio/*.mp3 and voice.json.
+The first run downloads the models. Only lines whose words, voice or speed changed are recorded again.
+Each line is read back by a speech recogniser: if a word was misread the line is recorded again, and the
+recogniser also says when each word is spoken, so that it can light up. The voice itself is never cut or stretched.
+Writes audio/*.mp3 and voice.json.
 """
-import argparse, hashlib, json, re, subprocess
-from concurrent.futures import ThreadPoolExecutor
+import argparse, difflib, hashlib, json, re, subprocess
 from pathlib import Path
-import numpy as np, onnx, onnxruntime as ort, espeakng_loader
-from phonemizer.backend.espeak.wrapper import EspeakWrapper
-EspeakWrapper.set_library(espeakng_loader.get_library_path())
-EspeakWrapper.set_data_path(espeakng_loader.get_data_path())
-from phonemizer.backend import EspeakBackend
+import numpy as np
 
-RATE, HOP = 24000, 600            # samples per second, samples per model duration step
-SENTENCE_GAP, COMMA_GAP = .42, .08  # extra quiet added after sentences and commas: a bedtime pace
-SAY = {"Zuri": "Zoori"}           # words the voice gets wrong, spelled the way they sound
-PUNCT = ';:,.!?—…"“”'
+SAY = {}                          # words the voice gets wrong, spelled the way they sound: {"Zuri": "Zoori"}
+NAMES = "Fern, Nell, Zuri, Pim"   # helps the recogniser to spell the characters
+TAKES = 5                         # how often a misread line is tried
+LOUDNESS = -19
 APP = Path(__file__).resolve().parent.parent
+DIGITS = dict(zip("12345", "one two three four five".split()))
 
 
 def lines(book):
@@ -38,120 +35,96 @@ def lines(book):
             else: yield k, step["t"]
 
 
-def fix(p, gb):
-    p = p.replace("ʲ", "j").replace("r", "ɹ").replace("x", "k").replace("ɬ", "l").strip()
-    return p if gb else re.sub(r"(?<=nˈaɪn)ti(?!ː)", "di", p)
-
-
-def align(whole, parts):
-    """Where each word starts in a phoneme string where espeak ran some words together."""
-    ref = "".join(parts); n, m = len(ref), len(whole)
-    d = np.zeros((n + 1, m + 1), int); d[:, 0] = range(n + 1); d[0] = range(m + 1)
-    for i in range(1, n + 1):
-        for j in range(1, m + 1):
-            d[i, j] = min(d[i-1, j-1] + (ref[i-1] != whole[j-1]), d[i-1, j] + 1, d[i, j-1] + 1)
-    at, i, j = {}, n, m
-    while i or j:
-        if i and j and d[i, j] == d[i-1, j-1] + (ref[i-1] != whole[j-1]): i, j = i - 1, j - 1
-        elif i and d[i, j] == d[i-1, j] + 1: i -= 1
-        else: j -= 1
-        at[i] = j
-    starts, pos = [], 0
-    for p in parts: starts.append(min(at.get(pos, m), m - 1)); pos += len(p)
-    return starts
-
-
 def spoken(text):
     for a, b in SAY.items(): text = re.sub(rf"\b{a}\b", b, text)
-    return text
+    return text.replace("“", '"').replace("”", '"').replace("’", "'").replace("‘", "'")
 
 
-def phonemes(text, speak, gb):
-    """-> phoneme string, and the index in it where each word of the text starts."""
-    text = spoken(text).replace("‘", "'").replace("’", "'")
-    out, starts = "", []
-    for bit in re.findall(rf"[{PUNCT}]|[^{PUNCT}]+", text):
-        if bit in PUNCT: out = out.rstrip() + bit if bit != "“" else out + bit; continue
-        words = bit.split()
-        if not words: out += " "; continue
-        if bit[0] == " " and out[-1:] not in ("", " ", "“"): out += " "
-        p = fix(speak(" ".join(words)), gb); got = p.split()
-        if len(got) == len(words):
-            k = 0
-            for g in got: starts.append(len(out) + p.index(g, k)); k = p.index(g, k) + len(g)
-        else:
-            starts += [len(out) + s for s in align(p, [fix(speak(w), gb) for w in words])]
-        out += p
-        if bit[-1] == " ": out += " "
-    return out, starts
+def plain(word):
+    return re.sub(r"[^a-z0-9]", "", word.lower().replace("’", ""))
+
+
+def listen(ear, wav, rate, text):
+    """-> (misread words, start time of each word of the text, when the last word ends)"""
+    import scipy.signal as sig
+    x = sig.resample_poly(wav, 16000, rate).astype(np.float32)
+    segs, _ = ear.transcribe(x, language="en", beam_size=5, word_timestamps=True, hotwords=NAMES, condition_on_previous_text=False)
+    heard = [(DIGITS.get(plain(w.word), plain(w.word)), w.start, w.end) for s in segs for w in s.words if plain(w.word)]
+    want = [plain(w) for w in text.split()]
+    # line the two up letter by letter, so that "treetops" and "tree tops" still match
+    a, b = "".join(want), "".join(h[0] for h in heard)
+    ta = [h[1] + (h[2] - h[1]) * i / len(h[0]) for h in heard for i in range(len(h[0]))]
+    where, wrong = {}, []
+    for o, i, j, p, q in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if o == "equal": where.update({i + n: ta[p + n] for n in range(j - i)})
+    starts, pos = [], 0
+    for w in want:
+        hit = [n for n in range(pos, pos + len(w)) if n in where]
+        if len(hit) < len(w) * .5: wrong.append(w)
+        starts.append(where[hit[0]] if hit else None); pos += len(w)
+    extra = len(b) - len(a)
+    if extra > 4: wrong.append(f"(+{extra} letters)")
+    known = [i for i, s in enumerate(starts) if s is not None] or [0]
+    if starts[known[0]] is None: starts[known[0]] = 0
+    starts = np.maximum.accumulate(np.interp(range(len(want)), known, [starts[i] for i in known]))
+    return wrong, starts, heard[-1][2] if heard else 0
+
+
+def trim(wav, rate):
+    """Only the silence before the first word and after the last one goes."""
+    n = rate // 100; loud = np.array([np.sqrt(np.mean(wav[i:i + n] ** 2)) for i in range(0, len(wav) - n, n)])
+    on = np.flatnonzero(loud > loud.max() * .012)
+    a, b = max(0, on[0] * n - rate // 12), min(len(wav), (on[-1] + 1) * n + rate // 5)
+    out = wav[a:b].copy(); f = rate // 50
+    out[:f] *= np.linspace(0, 1, f); out[-f:] *= np.linspace(1, 0, f)
+    return out
+
+
+def save(wav, rate, path):
+    raw = ["ffmpeg", "-y", "-hide_banner", "-f", "f32le", "-ar", str(rate), "-ac", "1", "-i", "-"]; data = wav.astype(np.float32).tobytes()
+    log = subprocess.run(raw + ["-af", "loudnorm=print_format=json", "-f", "null", "-"], input=data, capture_output=True, check=True).stderr.decode()
+    info = json.loads(log[log.rindex("{"):log.rindex("}") + 1])
+    gain = min(LOUDNESS - float(info["input_i"]), -1.5 - float(info["input_tp"]))     # one steady volume change, nothing that moves
+    subprocess.run(raw + ["-af", f"volume={gain}dB", "-b:a", "64k", str(path)], input=data, capture_output=True, check=True)
 
 
 def main():
     a = argparse.ArgumentParser()
-    for f in ("model", "voices", "vocab"): a.add_argument("--" + f, required=True)
-    a.add_argument("--voice", default="bf_emma"); a.add_argument("--speed", type=float, default=.86)
-    a.add_argument("--out", type=Path, default=APP); a.add_argument("--only", help="only keys starting with this")
+    a.add_argument("--voice", default="en_female_narrator"); a.add_argument("--speed", type=float, default=.92)
+    a.add_argument("--model", default="software-mansion/Reverb-TTS"); a.add_argument("--variant", default="fp16")
+    a.add_argument("--ear", default="small", help="the faster-whisper model that checks the reading")
+    a.add_argument("--only", default="", help="only keys starting with this"); a.add_argument("--again", action="store_true", help="record them even if unchanged")
+    a.add_argument("--seed", type=int, default=1)
     a = a.parse_args()
-    gb = a.voice[0] == "b"
-    vocab = json.loads(Path(a.vocab).read_text(encoding="utf-8"))["vocab"]
-    style = np.fromfile(f"{a.voices}/{a.voice}.bin", np.float32).reshape(-1, 1, 256)
-    model = onnx.load(a.model)
-    model.graph.output.append(onnx.helper.make_tensor_value_info("/encoder/Clip_output_0", onnx.TensorProto.FLOAT, None))
-    opts = ort.SessionOptions(); opts.intra_op_num_threads = 1; opts.log_severity_level = 3
-    net = ort.InferenceSession(model.SerializeToString(), opts, providers=["CPUExecutionProvider"])
-    back = EspeakBackend("en-gb" if gb else "en-us", with_stress=True, preserve_punctuation=False)
-    speak = lambda t: back.phonemize([t], strip=True)[0]
+    book = json.loads((APP / "stories.json").read_text(encoding="utf-8")); listing = APP / "voice.json"
+    done = json.loads(listing.read_text()) if listing.exists() else {}
+    every = list(lines(book)); order = {k: i for i, (k, _) in enumerate(every)}
+    mark = lambda t: hashlib.sha1(f"reverb|{a.voice}|{a.speed}|{spoken(t)}".encode()).hexdigest()[:10]
+    todo = [(k, t) for k, t in every if k.startswith(a.only) and (a.again or not (APP / f"audio/{k}.mp3").exists() or done.get(k, {}).get("h", "")[:10] != mark(t))]
+    (APP / "audio").mkdir(exist_ok=True)
+    if todo:
+        from reverb_tts import TTS
+        from faster_whisper import WhisperModel
+        tts = TTS.from_pretrained(a.model, variant=a.variant); voice = tts.preset_voice(a.voice); rate = tts.sample_rate
+        ear = WhisperModel(a.ear, device="cpu", compute_type="int8")
+    for k, t in todo:
+        best = None
+        for seed in range(a.seed, a.seed + TAKES):
+            wav = trim(np.asarray(tts.generate(spoken(t), voice, language="en", seed=seed, speed=a.speed), np.float32).ravel(), rate)
+            wrong, starts, end = listen(ear, wav, rate, t)
+            if len(wav) / rate - end > 1: wrong.append("(sound after the last word)")
+            if best is None or len(wrong) < len(best[0]): best = (wrong, starts, wav, seed)
+            if not wrong: break
+        wrong, starts, wav, seed = best
+        save(wav, rate, APP / f"audio/{k}.mp3")
+        # the seed is part of the mark, so that a new take replaces the one saved on phones
+        done[k] = {"h": f"{mark(t)}{seed}", "d": round(len(wav) / rate, 2), "t": [round(float(s) + .06, 2) for s in starts]}
+        done = {x: done[x] for x in sorted((x for x in done if x in order), key=order.get)}
+        listing.write_text("{\n" + ",\n".join(f'"{x}":{json.dumps(v, separators=(",", ":"))}' for x, v in done.items()) + "\n}\n")
+        print(k, done[k]["d"], f"take {seed - a.seed + 1}", "CHECK: " + ", ".join(wrong) if wrong else "", flush=True)
+    for f in (APP / "audio").glob("*.mp3"):
+        if f.stem not in order: f.unlink()
+    print(len(done), "lines,", round(sum(v["d"] for v in done.values()) / 60, 1), "minutes")
 
-    audio = a.out / "audio"; audio.mkdir(parents=True, exist_ok=True)
-    listing = a.out / "voice.json"
-    old = json.loads(listing.read_text()) if listing.exists() else {}
-    book = json.loads((APP / "stories.json").read_text(encoding="utf-8"))
-    todo, new = [], {}
-    for key, text in lines(book):
-        if a.only and not key.startswith(a.only): continue
-        h = hashlib.sha1(f"{a.voice}|{a.speed}|{spoken(text)}".encode()).hexdigest()[:10]
-        if old.get(key, {}).get("h") == h and (audio / f"{key}.mp3").exists(): new[key] = old[key]; continue
-        ph, starts = phonemes(text, speak, gb)
-        assert len(starts) == len(text.split()), (key, len(starts), len(text.split()), ph)
-        unknown = {c for c in ph if c not in vocab}
-        assert not unknown, (key, unknown)
-        todo.append((key, text, h, ph, starts)); new[key] = None
-
-    def record(job):
-        key, text, h, ph, starts = job
-        ids = [0] + [vocab[c] for c in ph] + [0]
-        assert len(ids) <= 510, key
-        wav, dur = net.run(None, {"input_ids": np.array([ids], np.int64), "style": style[len(ph)], "speed": np.array([a.speed], np.float32)})
-        wav, edge = wav.ravel(), np.concatenate([[0], np.cumsum(dur.ravel())]) * HOP   # edge[i+1] = start of phoneme i
-        assert abs(edge[-1] - len(wav)) < HOP * 2, (key, edge[-1], len(wav))
-        parts, shifts, last = [], [], 0
-        for i, c in enumerate(ph[:-1]):
-            end = c in ".!?…" and i + 1 < len(ph)
-            if not end and c not in ",;:": continue
-            j = i + 1
-            while j < len(ph) and ph[j] in PUNCT + " ": j += 1
-            if j == len(ph): break
-            lo, hi = int(edge[i + 1]), int(edge[j + 1])           # the quiet stretch: cut at its quietest point
-            loud = np.convolve(np.abs(wav[lo:hi]), np.ones(240) / 240, "same")
-            cut = lo + int(np.argmin(loud)) if hi > lo else hi
-            if cut <= last: continue
-            gap = int((SENTENCE_GAP if end else COMMA_GAP) * RATE)
-            parts += [wav[last:cut], np.zeros(gap, np.float32)]; shifts.append((cut, gap)); last = cut
-        parts.append(wav[last:]); full = np.concatenate(parts)
-        t = []
-        for s in starts:
-            x = edge[s + 1]; t.append(round(float(x + sum(g for c, g in shifts if c <= x + HOP)) / RATE, 2))
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "f32le", "-ar", str(RATE), "-ac", "1", "-i", "-",
-                        "-af", "loudnorm=I=-20:TP=-3:LRA=7", "-ar", str(RATE), "-b:a", "56k", str(audio / f"{key}.mp3")],
-                       input=full.astype(np.float32).tobytes(), check=True)
-        return key, {"h": h, "d": round(len(full) / RATE, 2), "t": t}
-
-    with ThreadPoolExecutor(4) as pool:
-        for key, v in pool.map(record, todo): new[key] = v; print(key, v["d"], flush=True)
-    listing.write_text("{\n" + ",\n".join(f'"{k}":{json.dumps(v, separators=(",", ":"))}' for k, v in new.items()) + "\n}\n")
-    if not a.only:
-        for f in audio.glob("*.mp3"):
-            if f.stem not in new: f.unlink()
-    print(len(new), "lines,", round(sum(v["d"] for v in new.values()) / 60, 1), "minutes")
 
 if __name__ == "__main__": main()
