@@ -1,6 +1,7 @@
 /* Pip core: the things every game shares (storage, voice, learning memory, play time, stickers, switching games) */
 (() => {
   "use strict";
+  /*NARRATOR*/
   const mkStore = prefix => ({
     get(k, d) { try { const v = localStorage.getItem(prefix + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem(prefix + k, JSON.stringify(v)); } catch (e) {} }
@@ -27,7 +28,7 @@
     shared.set("settings", s); shared.set("stickers", stick); shared.set("time", time); shared.set("migrated", true);
   }
 
-  const settings = Object.assign({ voice: true, sfx: true, rate: 0.9, voiceName: "", first: "", last: "", words: [] }, shared.get("settings", {}));
+  const settings = Object.assign({ voice: true, sfx: true, rate: 0.9, narrator: true, voiceName: "", first: "", last: "", words: [] }, shared.get("settings", {}));
   const saveSettings = () => shared.set("settings", settings);
   const stickers = shared.get("stickers", {});
   const saveStickers = () => shared.set("stickers", stickers);
@@ -83,8 +84,23 @@
   }
 
   let speechToken = 0;
-  function stopSpeech() { speechToken++; if (synth) synth.cancel(); if (clip) { clip.pause(); clip = null; } }
-  function speakOne(text, onstart) {
+  function stopSpeech() { speechToken++; Narrator.stop(); if (synth) synth.cancel(); if (clip) { clip.pause(); clip = null; } }
+  // The narrator says each sentence from its recording. The phone's voice fills in only what was never recorded.
+  async function narrate(text, onstart) {
+    const tok = speechToken, alive = () => tok === speechToken;
+    if (!(await Narrator.ready())) return alive() ? speakAloud(text, onstart) : undefined;
+    let begin = onstart; const started = () => { if (begin) { const f = begin; begin = null; f(); } };
+    for (const s of sentences(text)) for (const p of Narrator.plan(s, [settings.first || "", settings.last || ""])) {
+      if (!alive()) return;
+      if (p.k) { if (await Narrator.play(p.k, settings.rate / 0.9, alive, started) || !alive()) continue; await speakText(p.k, started); }
+      else if (p.name && nameAudio[p.name]) { started(); await playClip(nameAudio[p.name]); }
+      else await speakText(p.word, started);
+    }
+    if (alive()) started();
+  }
+  function speakOne(text, onstart) { return settings.voice && settings.narrator && Narrator.has ? narrate(text, onstart) : speakAloud(text, onstart); }
+  const speaking = () => Narrator.speaking() || !!(synth && synth.speaking);
+  function speakAloud(text, onstart) {
     const parts = settings.voice ? nameParts(text) : null;
     return parts ? speakParts(parts, onstart) : speakText(text, onstart);
   }
@@ -173,7 +189,7 @@
   }
   function registerGame(id, api) { Object.assign(games[id], api); }
   function openGame(id) {
-    stopSpeech();
+    stopSpeech(); Narrator.warm(id);
     active = id;
     document.getElementById("hub").hidden = true;
     GAME_IDS.forEach(g => { games[g].host.hidden = g !== id; });
@@ -206,7 +222,7 @@
 
   window.Pip = {
     GAME_IDS, storeFor, settings, saveSettings, stickers, saveStickers,
-    say, sayQueue, stopSpeech, englishVoices, chooseVoice,
+    say, sayQueue, stopSpeech, speaking, narrator: Narrator, englishVoices, chooseVoice,
     memoryFor, playTime, games, defineGame, registerGame, openGame, showHub,
     activeGame: () => active,
     registerProgress(id, groups) { games[id].progress = groups; },

@@ -259,7 +259,7 @@ Pip.defineGame("pairs", (root, host) => {
       return memory.pick(Array.from({ length: max }, (_, i) => "num:" + (i + 1)), n).map(id => {
         const k = +id.slice(4);
         const dots = `<span class="f-dots" style="--dc:${k > 4 ? (k > 6 ? 5 : 3) : 2}">${"<i></i>".repeat(k)}</span>`;
-        return { id, a: { html: `<span class="f-num">${k}</span>`, say: NUM_WORDS[k] }, b: { html: dots, say: null }, match: `${cap(NUM_WORDS[k])}! ${cap(NUM_WORDS[k])} dots!` };
+        return { id, a: { html: `<span class="f-num">${k}</span>`, say: NUM_WORDS[k] }, b: { html: dots, say: null }, match: `${cap(NUM_WORDS[k])}! ${cap(NUM_WORDS[k])} ${k === 1 ? "dot" : "dots"}!` };
       });
     }
     const letters = [...new Set(CASE_SETS[lv])];
@@ -272,7 +272,7 @@ Pip.defineGame("pairs", (root, host) => {
   /* ---------- Sound effects ---------- */
   let actx = null;
   function tone(f, t, d, type = "triangle", v = 0.15) {
-    v *= window.speechSynthesis && speechSynthesis.speaking ? 0.3 : 0.6;
+    v *= Pip.speaking() ? 0.3 : 0.6;
     const o = actx.createOscillator(), g = actx.createGain();
     o.type = type; o.frequency.value = f;
     g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d);

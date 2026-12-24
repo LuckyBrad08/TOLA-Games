@@ -915,7 +915,7 @@ h2 { font-family: var(--font-display); font-weight: 800; font-size: clamp(30px, 
         prompt: `Find the ${t.c} ${t.s}!`,
         intro: () => say(`${fn} wants the ${t.c} ${t.s}. Can you find it?`),
         options: shuffle(list).map(o => ({ correct: o === t, label: `${o.c} ${o.s}`, html: shapeSVG(o.s, o.c) })),
-        wrong: opt => say(`That's a ${opt.label}. Find the ${t.c} ${t.s}!`),
+        wrong: opt => say(`That's ${article(opt.label)}. Find the ${t.c} ${t.s}!`),
         hint: () => say(`Look for something ${t.c}, shaped like a ${t.s}.`),
         celebrate: async () => {
           $("#stage .want").innerHTML = shapeSVG(t.s, t.c);

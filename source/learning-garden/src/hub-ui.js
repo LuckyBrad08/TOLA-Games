@@ -154,14 +154,20 @@
 
   function fillVoices() {
     const sel = $("#optVoiceName");
-    sel.innerHTML = `<option value="">Best available (automatic)</option>` + Pip.englishVoices().map(v => `<option value="${esc(v.name)}">${esc(v.name)}</option>`).join("");
-    sel.value = settings.voiceName || "";
+    sel.innerHTML = (Pip.narrator.has ? `<option value="@narrator">Narrator (recorded)</option>` : "") + `<option value="">Phone voice: best available</option>` + Pip.englishVoices().map(v => `<option value="${esc(v.name)}">${esc(v.name)}</option>`).join("");
+    sel.value = Pip.narrator.has && settings.narrator ? "@narrator" : settings.voiceName || "";
   }
   $("#optVoice").addEventListener("change", e => { settings.voice = e.target.checked; saveSettings(); });
   $("#optSfx").addEventListener("change", e => { settings.sfx = e.target.checked; saveSettings(); });
   $("#optRate").addEventListener("change", e => { settings.rate = parseFloat(e.target.value); saveSettings(); say("This is how fast I talk."); });
-  $("#optVoiceName").addEventListener("change", e => { settings.voiceName = e.target.value; saveSettings(); Pip.chooseVoice(); say("Hi! I'm Pip. Can you hear me?"); });
+  $("#optVoiceName").addEventListener("change", e => { settings.narrator = e.target.value === "@narrator"; if (!settings.narrator) settings.voiceName = e.target.value; saveSettings(); Pip.chooseVoice(); say("Hi! I'm Pip. Can you hear me?"); });
   $("#testVoice").addEventListener("click", () => say("Hi! I'm Pip. Can you hear me?"));
+  // Keep the narrator's recordings on the phone, so that Pip talks without the internet
+  if (Pip.narrator.has) {
+    const say = stuck => { const { saved, total } = Pip.narrator.status(); $("#voiceSaved").textContent = saved >= total ? "The narrator is saved on this device and works without internet." : `Saving the narrator on this device: ${saved} of ${total} files.` + (stuck ? " Open Pip again with internet to finish." : ""); };
+    Pip.narrator.warm("shared"); Pip.narrator.warm("hub"); say();
+    setTimeout(() => Pip.narrator.keepAll(say), 2500);
+  }
 
   function resetStickerRow() {
     $("#stickerReset").innerHTML = `<button class="sbtn danger" id="clearStickers">Clear sticker book</button>`;

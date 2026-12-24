@@ -223,7 +223,6 @@ def touch_arrow(js, markup):
 
 HUB_BTN = '<button class="pill" id="hubBtn"><span class="emoji">🗺️</span> All games</button>'
 VOICE_SHIM = '''/* ---------- Voice (shared: Pip's one voice for every game) ---------- */
-  const synth = window.speechSynthesis || null; // only used to keep effects quieter while Pip talks
   const { say, sayQueue, stopSpeech } = Pip;
 '''
 
@@ -260,6 +259,7 @@ def build_game(gid, folder):
                progress + f'\n  Pip.registerProgress("{gid}", PROGRESS);\n\n'
                + '  root.querySelector("#hubBtn").addEventListener("click", () => Pip.goHub());\n' + ENTER[gid], f"{gid} grown-ups section")
 
+    js = once(js, "synth && synth.speaking", "Pip.speaking()", f"{gid} quieter effects")
     js = js.replace("document.querySelectorAll(", "root.querySelectorAll(").replace("document.querySelector(", "root.querySelector(")
     js = js.replace("document.body.appendChild(", "root.appendChild(")
     js = resub(js, r"  const store = \{.*?\n  \};", f'  const store = Pip.storeFor("{gid}");', f"{gid} store")
@@ -325,7 +325,7 @@ for gid, folder in GAMES:
     templates += t; scripts += s
 
 page = (open(SRC + "hub.html").read() + "\n" + templates
-        + "<script>\n" + open(SRC + "pip-core.js").read() + "</script>\n"
+        + "<script>\n" + once(open(SRC + "pip-core.js").read(), "/*NARRATOR*/", open(SRC + "narrator.js").read(), "narrator") + "</script>\n"
         + scripts
         + "<script>\n" + open(SRC + "hub-ui.js").read() + "</script>\n")
 out = HOME + "learning-garden/game.html"
@@ -340,6 +340,14 @@ FONT_LINKS = """<link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Andika:wght@400;700&family=Baloo+2:wght@600;800&display=swap">"""
 app_page = once(page, FONT_LINKS, '<link rel="stylesheet" href="fonts/fonts.css">', "app fonts")
+# the narrator's recordings (made by source/narrator/record.py): each file is fetched again only when it changes
+if os.path.exists(APP + "voice/lines.json"):
+    listing = json.load(open(APP + "voice/lines.json"))
+    short = lambda b: hashlib.sha256(b).hexdigest()[:8]
+    flat = json.dumps({k: [p, a, n] for p, ks in listing.items() for k, (a, n, _) in ks.items()}, ensure_ascii=False, separators=(",", ":"))
+    open(APP + "voice/app.json", "w").write(flat)
+    voice = {"packs": {p: short(open(APP + f"voice/{p}.bin", "rb").read()) for p in listing}, "lines": short(flat.encode())}
+    app_page = once(app_page, "const VOICE = null;", "const VOICE = " + json.dumps(voice) + ";", "narrator recordings")
 app_head = """<!doctype html>
 <html lang="en">
 <head>

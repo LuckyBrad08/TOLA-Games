@@ -254,7 +254,8 @@ h1 {
     <label><input type="checkbox" id="optVoice"> Pip reads everything aloud</label>
     <label>Speaking speed <select id="optRate"><option value="0.75">Slower</option><option value="0.9">Normal</option><option value="1.05">Faster</option></select></label>
     <div class="row"><label for="optVoiceName" style="padding:0">Voice</label><select id="optVoiceName"></select><button type="button" class="sbtn" id="testVoice">Test</button></div>
-    <p>Voices with "Natural" in the name are the clearest. They need an internet connection; without one the app uses the best voice on the laptop.</p>
+    <p id="voiceSaved"></p>
+    <p>The narrator reads everything except names and family words that you type in. Those use your recording (above) or the phone's own voice.</p>
     <label><input type="checkbox" id="optSfx"> Sound effects</label>
 
     <h4>Games</h4>
