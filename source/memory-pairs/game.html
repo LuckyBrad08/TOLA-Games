@@ -245,7 +245,7 @@ Pip.defineGame("pairs", (root, host) => {
       return memory.pick(ANIMALS.map(a => "pic:" + a[1]), n).map(id => {
         const [e, name] = ANIMALS.find(a => a[1] === id.slice(4));
         const card = { html: `<span class="f-pic">${e}</span>`, say: cap(name) };
-        return { id, a: card, b: { ...card }, match: `Two ${name === "bunny" ? "bunnies" : name + "s"}!` };
+        return { id, a: card, b: { ...card }, match: `Two ${name === "bunny" ? "bunnies" : name === "fox" ? "foxes" : name + "s"}!` };
       });
     }
     if (act === "letters") {

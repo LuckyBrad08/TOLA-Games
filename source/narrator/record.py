@@ -26,6 +26,11 @@ def spoken(t):
     return t
 
 
+# if the voice keeps misreading a line, it is given the letter's name (or the word) spelled as it sounds
+AS_HEARD = {"C": "See", "J": "Jay", "Q": "Cue", "R": "Are", "V": "Vee", "Y": "Why", "Owl": "Owell"}
+def respelled(t): return re.sub(r"\b(?:[CJQRVY](?!')|Owl)\b", lambda m: AS_HEARD[m[0]], spoken(t))
+
+
 def length(t):   # spelled words are read slowly, one letter at a time; a lone A needs room to sound right
     if LETTERS.match(t): return .72 * (t.count(",") + 1)
     return .8 if spoken(t) in ("A.", "A!") else None
@@ -152,7 +157,7 @@ def main():
                 for d, ks in groups.items():
                     for j in range(0, len(ks), BATCH):
                         part = ks[j:j + BATCH]
-                        wavs = tts.generate([spoken(lines[k]["text"]) for k in part], voice, language="en", seed=a.seed + take * 1000 + i + j, **({"duration": d} if d else {"speed": a.speed}))
+                        wavs = tts.generate([(respelled if take >= TAKES // 2 else spoken)(lines[k]["text"]) for k in part], voice, language="en", seed=a.seed + take * 1000 + i + j, **({"duration": d} if d else {"speed": a.speed}))
                         for k, w in zip(part, wavs):
                             w = trim(np.asarray(w, np.float32).ravel(), r); off, heard = ear.check(lines[k]["text"], want[k], w, r)
                             if k not in best or off < best[k][0]: best[k] = (off, heard, w)

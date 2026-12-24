@@ -146,7 +146,7 @@ for (const st of STORIES) for (const t of [st.title + ".", ...st.scenes.map(s =>
 /* ---------- Memory Pairs ---------- */
 pack = "pairs";
 const PA = grab(G.pairs, "ANIMALS").map(a => a[1]), PL = grab(G.pairs, "LETTER_PICS");
-add(PA.map(a => [cap(a) + "!", `Two ${a === "bunny" ? "bunnies" : a + "s"}!`]), Object.entries(PL).map(([c, [, a]]) => [cap(a) + "!", `${L(c)} is for ${a}!`]), range(1, 10).map(n => `${cap(NUM[n])} ${n === 1 ? "dot" : "dots"}!`));
+add(PA.map(a => [cap(a) + "!", `Two ${a === "bunny" ? "bunnies" : a === "fox" ? "foxes" : a + "s"}!`]), Object.entries(PL).map(([c, [, a]]) => [cap(a) + "!", `${L(c)} is for ${a}!`]), range(1, 10).map(n => `${cap(NUM[n])} ${n === 1 ? "dot" : "dots"}!`));
 for (const c of new Set(Object.values(grab(G.pairs, "CASE_SETS")).join(""))) add(`Big ${L(c)}!`, `Small ${L(c)}!`, `Big ${L(c)} and small ${L(c)}!`);
 add(Object.values(grab(G.pairs, "INTRO")), Object.values(grab(G.pairs, "tileWords")), "Which cards shall we play?", "Turn over two flowers. If they belong together, you keep them! Try to remember where everything is.", "What a good memory!", "Next time there will be more cards!");
 
